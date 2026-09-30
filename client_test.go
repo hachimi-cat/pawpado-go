@@ -17,8 +17,8 @@ import (
 // captured records what the server saw — used by every test to assert
 // method / path / headers / body without a mock framework.
 type captured struct {
-	mu      sync.Mutex
-	calls   []capturedCall
+	mu    sync.Mutex
+	calls []capturedCall
 }
 
 type capturedCall struct {
@@ -84,7 +84,7 @@ func TestNewClient_Defaults(t *testing.T) {
 		t.Fatalf("RetryOn5xx default = %d", c.RetryOn5xx)
 	}
 	if c.Sessions == nil || c.Credits == nil || c.Billing == nil ||
-		c.Settings == nil || c.Account == nil || c.Admin == nil {
+		c.Settings == nil || c.Account == nil || c.API == nil {
 		t.Fatal("namespaces not wired")
 	}
 }
@@ -130,11 +130,15 @@ func TestBearerHeader_PerCallOverride(t *testing.T) {
 // ─── Namespace coverage ────────────────────────────────────────────────
 
 func TestSessions_AllVerbs(t *testing.T) {
-	c, cap := newTestClient(t, `{"state":"running","ready":true}`)
+	c, cap := newTestClient(t, `{"ok":true,"session":{"id":"ses_1","state":"starting"}}`)
 	ctx := context.Background()
 
-	if _, err := c.Sessions.Start(ctx, ""); err != nil {
+	res, err := c.Sessions.Start(ctx, "")
+	if err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+	if res.Session.ID != "ses_1" || res.Session.State != "starting" {
+		t.Fatalf("Start parse = %+v", res)
 	}
 	if _, err := c.Sessions.Stop(ctx, &StopInput{Force: true}, ""); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -142,7 +146,7 @@ func TestSessions_AllVerbs(t *testing.T) {
 	if _, err := c.Sessions.Poll(ctx, ""); err != nil {
 		t.Fatalf("Poll: %v", err)
 	}
-	if _, err := c.Sessions.Pair(ctx, ""); err != nil {
+	if _, err := c.Sessions.Pair(ctx, &PairInput{PIN: "1234", Via: "mobile"}, ""); err != nil {
 		t.Fatalf("Pair: %v", err)
 	}
 	if _, err := c.Sessions.Connect(ctx, ""); err != nil {
@@ -150,6 +154,9 @@ func TestSessions_AllVerbs(t *testing.T) {
 	}
 	if _, err := c.Sessions.TailscaleKey(ctx, ""); err != nil {
 		t.Fatalf("TailscaleKey: %v", err)
+	}
+	if _, err := c.Sessions.Pair(ctx, &PairInput{}, ""); err == nil {
+		t.Fatal("Pair without a PIN should be refused before sending")
 	}
 
 	calls := cap.snap()
@@ -171,104 +178,119 @@ func TestSessions_AllVerbs(t *testing.T) {
 			t.Fatalf("call %d: got %s %s, want %s %s", i, calls[i].Method, calls[i].Path, w.method, w.path)
 		}
 	}
-	// Stop body must include force:true.
 	if !strings.Contains(calls[1].Body, `"force":true`) {
 		t.Fatalf("Stop body = %q", calls[1].Body)
+	}
+	if calls[3].Body != `{"pin":"1234","via":"mobile"}` {
+		t.Fatalf("Pair body = %q", calls[3].Body)
 	}
 }
 
 func TestCredits_MeAndTopup(t *testing.T) {
-	c, cap := newTestClient(t, `{"balanceCents":12345,"currency":"IDR","asOf":"2026-01-01T00:00:00Z"}`)
+	c, cap := newTestClient(t, `{"wallet":{"workspaceId":"ws_1","balanceIdrCents":12345600,"updatedAt":"x"},"transactions":[],"workspace":{"id":"ws_1","name":null,"role":"owner"}}`)
 	ctx := context.Background()
 	credits, err := c.Credits.Me(ctx, "")
 	if err != nil {
 		t.Fatalf("Me: %v", err)
 	}
-	if credits.BalanceCents != 12345 || credits.Currency != "IDR" {
+	if credits.Wallet.BalanceIDRCents != 12345600 || credits.Workspace.Role != "owner" || credits.Workspace.Name != nil {
 		t.Fatalf("Credits parse = %+v", credits)
 	}
-	if _, err := c.Credits.Topup(ctx, &TopupInput{AmountCents: 50000, Currency: "IDR"}, ""); err != nil {
-		t.Fatalf("Topup: %v", err)
+	if _, err := c.Credits.Topup(ctx, &TopupInput{AmountIDR: 100000}, ""); err != nil {
+		t.Fatalf("Topup IDR: %v", err)
+	}
+	if _, err := c.Credits.Topup(ctx, &TopupInput{AmountUSDCents: 1000}, ""); err != nil {
+		t.Fatalf("Topup USD: %v", err)
+	}
+	if _, err := c.Credits.Topup(ctx, &TopupInput{AmountIDR: 1, AmountUSDCents: 1}, ""); err == nil {
+		t.Fatal("Topup with both amounts should be refused before sending")
 	}
 	calls := cap.snap()
+	if len(calls) != 3 {
+		t.Fatalf("calls = %d", len(calls))
+	}
 	if calls[0].Method != "GET" || calls[0].Path != "/api/v1/credits/me" {
 		t.Fatalf("Me call: %+v", calls[0])
 	}
-	if calls[1].Method != "POST" || calls[1].Path != "/api/v1/credits/topup" {
+	if calls[1].Method != "POST" || calls[1].Path != "/api/v1/credits/topup" || calls[1].Body != `{"amountIdr":100000}` {
 		t.Fatalf("Topup call: %+v", calls[1])
 	}
-	if !strings.Contains(calls[1].Body, `"amountCents":50000`) {
-		t.Fatalf("Topup body = %q", calls[1].Body)
+	if calls[2].Body != `{"amountUsdCents":1000}` {
+		t.Fatalf("Topup USD body = %q", calls[2].Body)
 	}
 }
 
-func TestBilling_Storage(t *testing.T) {
-	c, cap := newTestClient(t, `{"storageGb":12.5,"ratePerGb":0.08,"periodFrom":"a","periodTo":"b"}`)
+func TestBilling_StorageAndResize(t *testing.T) {
+	c, cap := newTestClient(t, `{"presets":[100,200],"min":100,"max":2000}`)
 	got, err := c.Billing.Storage(context.Background(), "")
 	if err != nil {
 		t.Fatalf("Storage: %v", err)
 	}
-	if got.StorageGB != 12.5 {
-		t.Fatalf("StorageGB = %v", got.StorageGB)
+	if got.Min != 100 || got.Max != 2000 || len(got.Presets) != 2 {
+		t.Fatalf("Storage parse = %+v", got)
 	}
-	if cap.snap()[0].Path != "/api/v1/billing/storage" {
-		t.Fatalf("path = %q", cap.snap()[0].Path)
+	if _, err := c.Billing.ResizeStorage(context.Background(), &StorageResizeInput{StorageGB: 300}, ""); err != nil {
+		t.Fatalf("ResizeStorage: %v", err)
+	}
+	calls := cap.snap()
+	if calls[0].Path != "/api/v1/billing/storage" || calls[1].Method != "POST" || calls[1].Body != `{"storageGb":300}` {
+		t.Fatalf("calls = %+v", calls)
 	}
 }
 
 func TestSettings_GetAndPatch(t *testing.T) {
-	c, cap := newTestClient(t, `{"autoStopMinutes":30}`)
+	c, cap := newTestClient(t, `{"settings":{"idleAutoStopMinutes":null,"playMode":"moonlight","launchOptions":null},"presets":{"idleAutoStopMinutes":[15,30]}}`)
 	ctx := context.Background()
-	if _, err := c.Settings.Get(ctx, ""); err != nil {
+	view, err := c.Settings.Get(ctx, "")
+	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	thirty := 30
-	if _, err := c.Settings.Update(ctx, &Settings{AutoStopMinutes: &thirty}, ""); err != nil {
+	if view.Settings.IdleAutoStopMinutes != nil || *view.Settings.PlayMode != "moonlight" {
+		t.Fatalf("Get parse = %+v", view)
+	}
+	fps60 := &LaunchOptions{FPS: 60}
+	if _, err := c.Settings.Update(ctx, &SettingsPatch{IdleAutoStopOff: true, PlayMode: "browser", LaunchOptions: fps60}, ""); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	fortyFive := 45
+	if _, err := c.Settings.Update(ctx, &SettingsPatch{IdleAutoStopMinutes: &fortyFive}, ""); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 	calls := cap.snap()
 	if calls[0].Method != "GET" || calls[1].Method != "PATCH" {
 		t.Fatalf("methods = %s, %s", calls[0].Method, calls[1].Method)
 	}
+	if calls[1].Body != `{"idleAutoStopMinutes":null,"launchOptions":{"fps":60},"playMode":"browser"}` {
+		t.Fatalf("Update body = %q", calls[1].Body)
+	}
+	if calls[2].Body != `{"idleAutoStopMinutes":45}` {
+		t.Fatalf("Update body = %q", calls[2].Body)
+	}
 }
 
-func TestAccount_SessionAndDelete(t *testing.T) {
-	c, cap := newTestClient(t, `{"user":{"id":"u1","email":"x@y","name":"X"},"sessionExpAt":"z"}`)
-	ctx := context.Background()
-	got, err := c.Account.Session(ctx, "")
-	if err != nil {
-		t.Fatalf("Session: %v", err)
-	}
-	if got.User.ID != "u1" {
-		t.Fatalf("user.id = %q", got.User.ID)
-	}
-	if err := c.Account.Delete(ctx, ""); err != nil {
+func TestAccount_Delete(t *testing.T) {
+	c, cap := newTestClient(t, `{"ok":true,"result":{}}`)
+	if _, err := c.Account.Delete(context.Background(), ""); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	calls := cap.snap()
-	if calls[0].Path != "/api/v1/session" {
-		t.Fatalf("Session path = %q", calls[0].Path)
-	}
-	if calls[1].Method != "DELETE" || calls[1].Path != "/api/v1/account/delete" {
-		t.Fatalf("Delete call: %+v", calls[1])
+	if calls[0].Method != "POST" || calls[0].Path != "/api/v1/account/delete" || calls[0].Body != `{"confirm":"DELETE"}` {
+		t.Fatalf("Delete call: %+v", calls[0])
 	}
 }
 
-func TestAdmin_ReconcileAndOrphans(t *testing.T) {
-	c, cap := newTestClient(t, `{"reconciled":3,"ebs":[]}`)
-	ctx := context.Background()
-	if _, err := c.Admin.Reconcile(ctx, ""); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	if _, err := c.Admin.Orphans(ctx, ""); err != nil {
-		t.Fatalf("Orphans: %v", err)
-	}
-	calls := cap.snap()
-	if calls[0].Method != "POST" || calls[0].Path != "/api/v1/admin/reconcile" {
-		t.Fatalf("Reconcile call: %+v", calls[0])
-	}
-	if calls[1].Method != "GET" || calls[1].Path != "/api/v1/admin/orphans" {
-		t.Fatalf("Orphans call: %+v", calls[1])
+// Pawpado's own error shape: {"error": {"code", "message"}}, no envelope.
+func TestPawpadoErrorShape(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		w.Write([]byte(`{"error":{"code":"NO_LIVE_SESSION","message":"start a session first"}}`))
+	}))
+	defer srv.Close()
+	c, _ := NewClient(ClientOptions{BaseURL: srv.URL, APIKey: "paw_live_x"})
+	_, err := c.Sessions.Pair(context.Background(), &PairInput{PIN: "1234"}, "")
+	pe, ok := err.(*Error)
+	if !ok || pe.Code != "NO_LIVE_SESSION" || pe.Status != 409 || pe.Message != "start a session first" {
+		t.Fatalf("err = %#v", err)
 	}
 }
 
@@ -343,7 +365,7 @@ func TestRefreshOn401(t *testing.T) {
 			fmt.Fprintf(w, `{"data":null,"error":{"code":"WRONG_TOKEN","message":"got %s"},"meta":{}}`, auth)
 			return
 		}
-		w.Write([]byte(`{"data":{"state":"running"},"error":null,"meta":{}}`))
+		w.Write([]byte(`{"session":{"id":"ses_1","state":"running"},"instance":null}`))
 	}))
 	defer srv.Close()
 
@@ -374,8 +396,8 @@ func TestRefreshOn401(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Poll: %v", err)
 	}
-	if status.State != "running" {
-		t.Fatalf("State = %q", status.State)
+	if status.Session == nil || status.Session.State != "running" {
+		t.Fatalf("Session = %+v", status.Session)
 	}
 	if got := atomic.LoadInt32(&apiHits); got != 2 {
 		t.Fatalf("apiHits = %d, want 2", got)

@@ -1,16 +1,18 @@
 // Package pawpado is the official Go SDK for Pawpado — the single-user AWS
 // GPU gaming portal.
 //
-// Pick one auth strategy:
+// Pick one auth strategy (both are sent as "Authorization: Bearer …"):
 //
-//   - Session: bearer obtained via Huudis device-flow login (the pawpado
-//     CLI / portal stash); SDK does proactive + reactive refresh under a
-//     single-flight guard.
-//   - APIKey: static access token (mirrors the Node SDK's apiKey option).
+//   - APIKey: a Pawpado API key (paw_live_…, Settings → API keys) — what a
+//     program should use. It acts for its workspace with the role of the
+//     person who made it. A Huudis access token also works here.
+//   - Session: a Huudis device-flow login (`pawpado auth login`); the SDK
+//     does proactive + reactive refresh under a single-flight guard.
 //   - Neither: only Health() works without auth.
 //
-// Surface mirrors the Node and Python SDKs: sessions, credits, billing,
-// settings, account, admin namespaces plus a top-level health() helper.
+// Every route of the API is on Client.API, one method each, generated from
+// the API spec (api_generated.go). The hand-written namespaces — sessions,
+// credits, billing, settings, account — mirror the Node and Python SDKs.
 package pawpado
 
 import (
@@ -29,8 +31,9 @@ import (
 // Construct via NewClient. Namespaces are exposed as fields so the
 // call site reads like the Node SDK:
 //
-//	c.Sessions.Start(ctx, nil)
-//	c.Credits.Topup(ctx, &pawpado.TopupInput{AmountCents: 50000}, nil)
+//	c.Sessions.Start(ctx, "")
+//	c.Credits.Topup(ctx, &pawpado.TopupInput{AmountIDR: 100000}, "")
+//	c.API.SnapshotsCreate(ctx, &pawpado.SnapshotsCreateArgs{Name: "before patch"})
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
@@ -52,7 +55,10 @@ type Client struct {
 	Billing  *BillingResource
 	Settings *SettingsResource
 	Account  *AccountResource
-	Admin    *AdminResource
+
+	// API has every feature route, one method each (generated from the API
+	// spec: api_generated.go), sent like every other call.
+	API *GeneratedAPI
 }
 
 // ClientOptions wires up NewClient. Mirrors the Node SDK's
@@ -62,8 +68,8 @@ type ClientOptions struct {
 	BaseURL string
 	// Session enables Bearer + proactive/reactive refresh.
 	Session *Session
-	// APIKey is a static access token; mutually exclusive with Session in
-	// practice (Session wins if both are set).
+	// APIKey is a Pawpado API key (paw_live_…) or a Huudis access token;
+	// mutually exclusive with Session in practice (Session wins if both are set).
 	APIKey string
 	// HTTP overrides the default http.Client. Useful for tests.
 	HTTP *http.Client
@@ -108,8 +114,25 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	c.Billing = &BillingResource{c: c}
 	c.Settings = &SettingsResource{c: c}
 	c.Account = &AccountResource{c: c}
-	c.Admin = &AdminResource{c: c}
+	c.API = &GeneratedAPI{c: c}
 	return c, nil
+}
+
+// apigenRequest is the call behind Client.API (api_generated.go): the same
+// Bearer credential, refresh, retries and error handling as every other call.
+func (c *Client) apigenRequest(ctx context.Context, method, path string, query url.Values, body map[string]any) (json.RawMessage, error) {
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	var in any
+	if body != nil {
+		in = body
+	}
+	var out json.RawMessage
+	if err := c.do(ctx, strings.ToUpper(method), path, in, "", &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Health hits the public /api/v1/health endpoint. No auth required.
@@ -278,7 +301,32 @@ func (c *Client) unwrap(res *http.Response, raw []byte, out any) error {
 	}
 
 	if res.StatusCode >= 400 {
-		// Non-enveloped error — surface the raw body.
+		// Pawpado's own error shape: {"error": {"code", "message"}} (or, on a few
+		// routes, {"error": "CODE", "message": "…"}). Anything else surfaces the raw body.
+		if errRaw, ok := parsed["error"]; ok {
+			var obj struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			var code string
+			if json.Unmarshal(errRaw, &obj) == nil && obj.Code != "" {
+				code = obj.Code
+			} else if json.Unmarshal(errRaw, &code) != nil {
+				code = ""
+			}
+			if code != "" {
+				msg := obj.Message
+				if msg == "" {
+					if m, ok := parsed["message"]; ok {
+						_ = json.Unmarshal(m, &msg)
+					}
+				}
+				if msg == "" {
+					msg = http.StatusText(res.StatusCode)
+				}
+				return newHTTPErr(code, msg, res.StatusCode, "", nil)
+			}
+		}
 		msg := http.StatusText(res.StatusCode)
 		if len(raw) > 0 {
 			msg = string(raw)

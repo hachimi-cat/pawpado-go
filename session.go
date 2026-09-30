@@ -46,9 +46,9 @@ type Session struct {
 	// for tests; production code should leave it nil.
 	RefreshFunc RefreshFunc
 
-	mu         sync.Mutex
-	data       *ProfileData
-	inflight   chan struct{} // closed when in-flight refresh completes
+	mu          sync.Mutex
+	data        *ProfileData
+	inflight    chan struct{} // closed when in-flight refresh completes
 	inflightErr error
 }
 

@@ -17,20 +17,28 @@ package main
 import (
     "context"
     "log"
+    "os"
 
     pawpado "github.com/hachimi-cat/pawpado-go"
 )
 
 func main() {
     c, err := pawpado.NewClient(pawpado.ClientOptions{
-        APIKey: "tok_...", // or pass a Session for refresh
+        APIKey: os.Getenv("PAWPADO_API_KEY"), // a paw_live_… key; or pass a Session
     })
     if err != nil { log.Fatal(err) }
 
     ctx := context.Background()
     status, err := c.Sessions.Poll(ctx, "")
     if err != nil { log.Fatal(err) }
-    log.Println("state:", status.State)
+    if status.Session != nil {
+        log.Println("state:", status.Session.State)
+    }
+
+    // Every route of the API, one method each (generated from the API spec):
+    snap, err := c.API.SnapshotsCreate(ctx, &pawpado.SnapshotsCreateArgs{Name: "before patch"})
+    if err != nil { log.Fatal(err) }
+    log.Println(string(snap))
 }
 ```
 
@@ -53,7 +61,7 @@ c, _ := pawpado.NewClient(pawpado.ClientOptions{Session: sess})
 for {
     s, err := c.Sessions.Poll(ctx, "")
     if err != nil { log.Fatal(err) }
-    if s.Ready != nil && *s.Ready { break }
+    if s.Session != nil && s.Session.State == "running" { break }
     time.Sleep(2 * time.Second)
 }
 ```
@@ -67,22 +75,26 @@ internally — concurrent callers all wait on one in-flight refresh.
 | Var | Effect |
 |---|---|
 | `PAWPADO_BASE_URL` | Base URL; defaults to `https://pawpado.com`. |
-| `PAWPADO_API_KEY` | Static bearer token used when no `Session` is set. |
+| `PAWPADO_API_KEY` | A Pawpado API key (`paw_live_…`, Settings → API keys), used when no `Session` is set. A Huudis access token also works. |
 
 ## Surface
 
+`c.API` has every customer route of the API, one method each, generated from the
+API spec (`api_generated.go`): `c.API.<Area><Action>(ctx, [path params…], *<Name>Args)`
+returns the response as `json.RawMessage`. The hand-written namespaces:
+
 | Namespace | Methods |
 |---|---|
-| `Sessions` | `Start`, `Stop`, `Poll`, `Pair`, `Connect`, `TailscaleKey` |
-| `Credits` | `Me`, `Topup` |
-| `Billing` | `Storage` |
-| `Settings` | `Get`, `Update` |
-| `Account` | `Session`, `Delete` |
-| `Admin` | `Reconcile`, `Orphans` |
+| `Sessions` | `Start`, `Stop`, `Poll`, `Pair` (the PIN Moonlight shows), `Connect`, `TailscaleKey` |
+| `Credits` | `Me`, `Topup` (`AmountIDR` or `AmountUSDCents`) |
+| `Billing` | `Storage` (sizes on offer), `ResizeStorage` |
+| `Settings` | `Get`, `Update` (`IdleAutoStopMinutes` / `IdleAutoStopOff`, `PlayMode`, `LaunchOptions`) |
+| `Account` | `Delete` (browser session only — an API key or token gets 401) |
 | top-level | `Health`, `VerifyWebhookSignature` |
 
 Every namespace method takes a trailing `token string` — pass `""` to use
-the client's `Session` / `APIKey`, or a per-call override.
+the client's `Session` / `APIKey`, or a per-call override. Refusals come back as
+`*pawpado.Error` with the route's `Code` (e.g. `NO_LIVE_SESSION`) and `Status`.
 
 ## License
 
