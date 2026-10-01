@@ -50,7 +50,7 @@ func TestAPISendsPathQueryBodyAndKey(t *testing.T) {
 		t.Fatalf("sent %+v", got)
 	}
 
-	if _, err := c.API.WebhooksUpdate(ctx, "wh 1", &WebhooksUpdateArgs{Active: false}); err != nil {
+	if _, err := c.API.WebhooksUpdate(ctx, "wh 1", &WebhooksUpdateArgs{Active: Ptr(false)}); err != nil {
 		t.Fatal(err)
 	}
 	if got.method != "PATCH" || got.rawPath != "/api/v1/webhooks/wh%201" || got.body["active"] != false {

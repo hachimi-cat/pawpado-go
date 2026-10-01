@@ -18,7 +18,7 @@ type apigenTransport interface {
 	apigenRequest(ctx context.Context, method, path string, query url.Values, body map[string]any) (json.RawMessage, error)
 }
 
-// GeneratedAPI has all 38 feature routes of the Pawpado API, one method each
+// GeneratedAPI has all 42 feature routes of the Pawpado API, one method each
 // (generated from the API spec). A method takes the path parameters, then an *<Method>Args
 // with the query fields (tagged query) and the JSON body fields (tagged json): required
 // fields are plain values, optional ones pointers, slices or maps that nil leaves out,
@@ -584,64 +584,132 @@ func (a *GeneratedAPI) StreamApps(ctx context.Context) (json.RawMessage, error) 
 
 // WebhooksCreateArgs are the inputs of GeneratedAPI.WebhooksCreate.
 type WebhooksCreateArgs struct {
-	// URL is "url" in the body, required.
-	URL string `json:"url"`
+	// URL is "url" in the body.
+	URL *string `json:"url,omitempty"`
 
 	// Events is "events" in the body.
-	Events []string `json:"events,omitempty"`
+	Events any `json:"events,omitempty"`
 
 	// Body is the whole JSON body, for what the fields above do not cover; the fields
 	// that are set replace its keys.
 	Body map[string]any `json:"-"`
 }
 
-// WebhooksCreate calls POST /api/v1/webhooks: Add an endpoint; the response carries its signing secret once.
+// WebhooksCreate calls POST /api/v1/webhooks: Add a subscription: an https `url` (not a private, loopback or link-local address) and `events` — "*", event types from GET /api/v1/webhooks/event-types, or prefixes like "pawpado.session.*" (default.
 func (a *GeneratedAPI) WebhooksCreate(ctx context.Context, p *WebhooksCreateArgs) (json.RawMessage, error) {
 	if p == nil {
 		p = &WebhooksCreateArgs{}
 	}
 	payload := apigenBody(p.Body)
-	if p.URL != "" {
-		payload["url"] = p.URL
+	if p.URL != nil {
+		payload["url"] = *p.URL
 	}
 	if p.Events != nil {
 		payload["events"] = p.Events
 	}
-	if _, ok := payload["url"]; !ok {
-		return nil, apigenMissing("WebhooksCreate", "URL")
-	}
 	return a.c.apigenRequest(ctx, "POST", "/api/v1/webhooks", nil, payload)
 }
 
-// WebhooksDelete calls DELETE /api/v1/webhooks/{id}: Remove an endpoint.
+// WebhooksDelete calls DELETE /api/v1/webhooks/{id}: Remove a subscription (and its delivery log).
 func (a *GeneratedAPI) WebhooksDelete(ctx context.Context, id string) (json.RawMessage, error) {
 	path := "/api/v1/webhooks/" + url.PathEscape(id)
 	return a.c.apigenRequest(ctx, "DELETE", path, nil, nil)
 }
 
-// WebhooksList calls GET /api/v1/webhooks: The workspace's webhook endpoints.
+// WebhooksDeliveriesArgs are the inputs of GeneratedAPI.WebhooksDeliveries.
+type WebhooksDeliveriesArgs struct {
+	// Limit is "limit" in the query.
+	Limit *int `query:"limit"`
+
+	// Status is "status" in the query.
+	Status *string `query:"status"`
+
+	// Cursor is "cursor" in the query.
+	Cursor *string `query:"cursor"`
+
+	// SubscriptionID is "subscriptionId" in the query.
+	SubscriptionID *string `query:"subscriptionId"`
+
+	// Type is "type" in the query.
+	Type *string `query:"type"`
+}
+
+// WebhooksDeliveries calls GET /api/v1/webhooks/deliveries: The delivery log, newest first: one row per event per subscription, with its status (pending, succeeded, failed), attempt count, next retry, the body sent (`payload`) and every attempt made (`attemptL.
+func (a *GeneratedAPI) WebhooksDeliveries(ctx context.Context, p *WebhooksDeliveriesArgs) (json.RawMessage, error) {
+	if p == nil {
+		p = &WebhooksDeliveriesArgs{}
+	}
+	q := url.Values{}
+	if p.Limit != nil {
+		q.Set("limit", apigenQueryValue(*p.Limit))
+	}
+	if p.Status != nil {
+		q.Set("status", apigenQueryValue(*p.Status))
+	}
+	if p.Cursor != nil {
+		q.Set("cursor", apigenQueryValue(*p.Cursor))
+	}
+	if p.SubscriptionID != nil {
+		q.Set("subscriptionId", apigenQueryValue(*p.SubscriptionID))
+	}
+	if p.Type != nil {
+		q.Set("type", apigenQueryValue(*p.Type))
+	}
+	return a.c.apigenRequest(ctx, "GET", "/api/v1/webhooks/deliveries", q, nil)
+}
+
+// WebhooksDeliveriesRetry calls POST /api/v1/webhooks/deliveries/{deliveryId}/retry: One more attempt now, at a failed delivery (or to send a succeeded one again).
+func (a *GeneratedAPI) WebhooksDeliveriesRetry(ctx context.Context, deliveryID string) (json.RawMessage, error) {
+	path := "/api/v1/webhooks/deliveries/" + url.PathEscape(deliveryID) + "/retry"
+	return a.c.apigenRequest(ctx, "POST", path, nil, nil)
+}
+
+// WebhooksEventTypes calls GET /api/v1/webhooks/event-types: Every event type Pawpado delivers, with what it means: what a subscription's `events` can name (besides "*" and prefixes such as "pawpado.session.*").
+func (a *GeneratedAPI) WebhooksEventTypes(ctx context.Context) (json.RawMessage, error) {
+	return a.c.apigenRequest(ctx, "GET", "/api/v1/webhooks/event-types", nil, nil)
+}
+
+// WebhooksGetDeliveries calls GET /api/v1/webhooks/deliveries/{deliveryId}: One delivery, with every attempt made at it.
+func (a *GeneratedAPI) WebhooksGetDeliveries(ctx context.Context, deliveryID string) (json.RawMessage, error) {
+	path := "/api/v1/webhooks/deliveries/" + url.PathEscape(deliveryID)
+	return a.c.apigenRequest(ctx, "GET", path, nil, nil)
+}
+
+// WebhooksList calls GET /api/v1/webhooks: The workspace's webhook subscriptions, each with its failure streak (consecutiveFailures, failingSince) and, when Pawpado switched it off for failing, disabledAt and disabledReason.
 func (a *GeneratedAPI) WebhooksList(ctx context.Context) (json.RawMessage, error) {
 	return a.c.apigenRequest(ctx, "GET", "/api/v1/webhooks", nil, nil)
 }
 
 // WebhooksUpdateArgs are the inputs of GeneratedAPI.WebhooksUpdate.
 type WebhooksUpdateArgs struct {
-	// Active is "active" in the body, required.
-	Active bool `json:"active"`
+	// URL is "url" in the body.
+	URL *string `json:"url,omitempty"`
+
+	// Events is "events" in the body.
+	Events any `json:"events,omitempty"`
+
+	// Active is "active" in the body.
+	Active *bool `json:"active,omitempty"`
 
 	// Body is the whole JSON body, for what the fields above do not cover; the fields
 	// that are set replace its keys.
 	Body map[string]any `json:"-"`
 }
 
-// WebhooksUpdate calls PATCH /api/v1/webhooks/{id}: Pause or resume an endpoint.
+// WebhooksUpdate calls PATCH /api/v1/webhooks/{id}: Change a subscription: `url`, `events`, `active` (only the ones given).
 func (a *GeneratedAPI) WebhooksUpdate(ctx context.Context, id string, p *WebhooksUpdateArgs) (json.RawMessage, error) {
 	if p == nil {
 		p = &WebhooksUpdateArgs{}
 	}
 	payload := apigenBody(p.Body)
-	if _, ok := payload["active"]; !ok || p.Active {
-		payload["active"] = p.Active
+	if p.URL != nil {
+		payload["url"] = *p.URL
+	}
+	if p.Events != nil {
+		payload["events"] = p.Events
+	}
+	if p.Active != nil {
+		payload["active"] = *p.Active
 	}
 	path := "/api/v1/webhooks/" + url.PathEscape(id)
 	return a.c.apigenRequest(ctx, "PATCH", path, nil, payload)

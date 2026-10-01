@@ -24,7 +24,7 @@ type VerifyWebhookSignatureOptions struct {
 	Now func() time.Time
 }
 
-// VerifyWebhookSignature returns true iff the X-Pawpado-Signature header
+// VerifyWebhookSignature returns true iff the Pawpado-Signature header
 // over the given raw request body validates against the provided secret
 // within the tolerance window. Mount your webhook handler such that you
 // can see the raw bytes — a framework that parses + re-serializes JSON

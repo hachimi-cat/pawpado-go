@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.0
+- `Client.API`: the webhook delivery log and the event catalogue — `WebhooksDeliveries` (filters `SubscriptionID`, `Status`, `Type`, `Limit`, `Cursor`), `WebhooksGetDeliveries`, `WebhooksDeliveriesRetry`, `WebhooksEventTypes`; `WebhooksUpdate` takes `URL` and `Events` as well as `Active` (regenerated). `WebhooksUpdateArgs.Active` is now a `*bool` — a PATCH may change only the URL or the events — so pass `pawpado.Ptr(false)`. `VerifyWebhookSignature` is unchanged (its doc named the header `X-Pawpado-Signature`; it is `Pawpado-Signature`).
+
 ## 0.2.0
 - `Client.API`: every Pawpado customer route, one method each, generated from the API spec
   (`api_generated.go`, made by `scripts/apigen.sh`), sent through the client's own request
